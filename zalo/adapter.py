@@ -966,8 +966,11 @@ class ZaloAdapter(BasePlatformAdapter):
         text = raw_text
 
         if event_name == "message.image.received":
-            message_type = MessageType.IMAGE
-            media_url = message.get("photo", "")
+            # Hermes' MessageType has no IMAGE member — PHOTO is the image type.
+            message_type = MessageType.PHOTO
+            # Zalo Bot API delivers the image URL as ``photo_url``; keep
+            # ``photo`` as a fallback for older payload shapes.
+            media_url = message.get("photo_url") or message.get("photo") or None
             if not text and message.get("caption"):
                 text = message["caption"]
         elif event_name == "message.sticker.received":
@@ -1427,12 +1430,27 @@ class ZaloAdapter(BasePlatformAdapter):
             user_name=user_name,
         )
 
+        # Download inbound images into the Hermes image cache so the agent's
+        # vision pipeline can see them (it reads local paths from media_urls).
+        media_urls: List[str] = []
+        media_types: List[str] = []
+        if media_url and message_type == MessageType.PHOTO:
+            try:
+                media_urls.append(await cache_image_from_url(media_url, ext=".jpg"))
+                media_types.append("image/jpeg")
+            except Exception as e:
+                logger.warning("Zalo: failed to cache inbound image %s: %s", media_url, e)
+                if not text:
+                    text = "[Image could not be downloaded]"
+
         event = MessageEvent(
             text=text,
             message_type=message_type,
             source=source,
             message_id=str(int(time.time() * 1000)),
             timestamp=datetime.now(),
+            media_urls=media_urls,
+            media_types=media_types,
         )
 
         await self.handle_message(event)
