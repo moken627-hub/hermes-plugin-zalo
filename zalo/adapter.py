@@ -1097,7 +1097,8 @@ class ZaloAdapter(BasePlatformAdapter):
 
             # Auth check for group (check the user who sent it)
             if not self._passes_allowlist(user_id):
-                logger.debug("Zalo: ignoring group message from unauthorized user %s", user_id)
+                logger.info("Zalo: blocked group message from unauthorized user %s (%s) in chat %s",
+                            user_id, user_name, chat_id)
                 return
 
             # Dispatch group message
@@ -1159,7 +1160,7 @@ class ZaloAdapter(BasePlatformAdapter):
 
         # Auth check
         if not self._passes_allowlist(user_id):
-            logger.debug("Zalo: ignoring message from unauthorized user %s", user_id)
+            logger.info("Zalo: blocked message from unauthorized user %s (%s)", user_id, user_name)
             return
 
         # ── Slash command handling ──────────────────────────────
@@ -1207,7 +1208,7 @@ class ZaloAdapter(BasePlatformAdapter):
         # Adapter-handled commands never reach Hermes' gateway authorization,
         # so gate them here: only allowlisted users (or allow_all) may run them.
         if not self._is_user_authorized(user_id):
-            logger.debug("Zalo: ignoring /%s from unauthorized user %s", cmd, user_id)
+            logger.info("Zalo: blocked /%s from unauthorized user %s (%s)", cmd, user_id, user_name)
             return
 
         # Admin-only check
