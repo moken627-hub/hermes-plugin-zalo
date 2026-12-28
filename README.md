@@ -21,6 +21,7 @@ A **platform plugin** for [Hermes Agent](https://github.com/NousResearch/hermes-
 |---------|--------|
 | 📨 Send/receive text messages (2000-char chunks) | ✅ |
 | 🖼️ Send photos from URL | ✅ |
+| 🖼️ Receive photos (`photo_url` → local cache → vision) | ✅ |
 | ⌨️ Typing indicator (`sendChatAction`) | ✅ |
 | 🔄 Long-polling (`getUpdates`) | ✅ |
 | 🌐 Webhook mode (via aiohttp) | ✅ |

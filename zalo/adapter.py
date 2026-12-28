@@ -50,6 +50,7 @@ from gateway.platforms.base import (
     SendResult,
     MessageEvent,
     MessageType,
+    cache_image_from_bytes,
     cache_image_from_url,
 )
 from gateway.session import SessionSource
@@ -63,6 +64,52 @@ from hermes_constants import get_hermes_home
 
 ZALO_API_BASE = "https://bot-api.zaloplatforms.com/bot{}"
 MAX_MESSAGE_LENGTH = 2000
+
+
+def _guess_image_mime(path: str) -> str:
+    """MIME type for a cached inbound image, from its file extension."""
+    ext = os.path.splitext(str(path))[1].lower()
+    return {
+        ".png": "image/png",
+        ".gif": "image/gif",
+        ".webp": "image/webp",
+        ".bmp": "image/bmp",
+        ".heic": "image/heic",
+    }.get(ext, "image/jpeg")
+
+
+def _sniff_image_mime(path: str) -> str:
+    """MIME type from the cached file's magic bytes (falls back to the extension)."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(16)
+    except OSError:
+        return _guess_image_mime(path)
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head.startswith(b"BM"):
+        return "image/bmp"
+    if head[4:8] == b"ftyp":
+        return "image/heic"
+    return _guess_image_mime(path)
+
+
+def _image_ext_from_url(url: str) -> str:
+    """Cache-file extension from the URL path (falls back to .jpg for signed CDN links)."""
+    from urllib.parse import urlsplit
+    path = urlsplit(url).path.lower()
+    for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic"):
+        if path.endswith(ext):
+            return ".jpg" if ext == ".jpeg" else ext
+    return ".jpg"
+
+
 POLLING_TIMEOUT = 30  # seconds for long-poll
 POLLING_INTERVAL = 2  # seconds between polls when no updates
 RECONNECT_DELAY = 5  # seconds before reconnecting after error
@@ -966,8 +1013,10 @@ class ZaloAdapter(BasePlatformAdapter):
         text = raw_text
 
         if event_name == "message.image.received":
-            message_type = MessageType.IMAGE
-            media_url = message.get("photo", "")
+            # Zalo sends ``photo_url`` (signed CDN link) + ``caption`` on this event;
+            # the ``photo`` key only ever exists on the outbound sendPhoto payload.
+            message_type = getattr(MessageType, "PHOTO", None) or message_type
+            media_url = (message.get("photo_url") or message.get("photo") or "").strip()
             if not text and message.get("caption"):
                 text = message["caption"]
         elif event_name == "message.sticker.received":
@@ -1412,7 +1461,7 @@ class ZaloAdapter(BasePlatformAdapter):
         user_id: str,
         user_name: str,
         message_type: MessageType = MessageType.TEXT,
-        media_url: str = None,
+        media_url: Optional[str] = None,
         chat_type: str = "dm",
     ) -> None:
         """Build a MessageEvent and hand it to the base class handler."""
@@ -1427,15 +1476,67 @@ class ZaloAdapter(BasePlatformAdapter):
             user_name=user_name,
         )
 
+        # Inbound media: core only reads local paths from MessageEvent.media_urls
+        # (vision pass + sandbox cannot fetch URLs) — download before dispatching.
+        media_urls: List[str] = []
+        media_types: List[str] = []
+        if media_url:
+            local_path = await self._cache_inbound_image(media_url)
+            if local_path:
+                media_urls.append(local_path)
+                media_types.append(_sniff_image_mime(local_path))
+            else:
+                # Never lose the turn: keep the caption/placeholder so the agent
+                # can tell the user the image did not arrive.
+                note = "[Zalo image could not be downloaded]"
+                text = f"{text}\n{note}" if text else note
+
         event = MessageEvent(
             text=text,
             message_type=message_type,
             source=source,
             message_id=str(int(time.time() * 1000)),
             timestamp=datetime.now(),
+            media_urls=media_urls,
+            media_types=media_types,
         )
 
         await self.handle_message(event)
+
+    async def _cache_inbound_image(self, url: str) -> Optional[str]:
+        """Download an inbound Zalo image into Hermes' image cache; return its local path.
+
+        Zalo's ``message.image.received`` event carries a ``photo_url`` (signed CDN
+        link). ``cache_image_from_url`` is SSRF-checked, size-capped and sniffs that
+        the bytes really are an image; a plain GET fallback covers CDN quirks.
+        """
+        url = (url or "").strip()
+        if not url:
+            return None
+        if url.startswith("file://"):
+            url = url[len("file://"):]
+        if url.startswith("/"):
+            return url if Path(url).is_file() else None
+        try:
+            return await cache_image_from_url(url, _image_ext_from_url(url))
+        except Exception as exc:
+            logger.warning("Zalo: image cache download failed (%s)", type(exc).__name__)
+        try:
+            import httpx
+            from utils.url_safety import is_safe_url
+            if not is_safe_url(url):
+                return None
+            headers = {
+                "User-Agent": "Mozilla/5.0 (compatible; HermesAgent/1.0)",
+                "Accept": "image/*,*/*;q=0.8",
+            }
+            async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+                resp = await client.get(url, headers=headers)
+                resp.raise_for_status()
+                return cache_image_from_bytes(resp.content)
+        except Exception as exc:
+            logger.warning("Zalo: image download failed (%s)", type(exc).__name__)
+            return None
 
     # ── Sending ───────────────────────────────────────────────────────────
 
