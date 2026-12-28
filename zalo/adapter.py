@@ -1441,7 +1441,8 @@ class ZaloAdapter(BasePlatformAdapter):
             return True
         if not self.allowed_users:
             return False
-        return user_id in self.allowed_users
+        # A literal "*" entry is the wildcard core authz accepts (_allows) — honour it here.
+        return "*" in self.allowed_users or user_id in self.allowed_users
 
     def _passes_allowlist(self, user_id: str) -> bool:
         """Pre-filter for agent-bound messages.
