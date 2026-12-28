@@ -308,7 +308,25 @@ class _ZaloClient:
         """
         result = await self._post("getUpdates", {"timeout": timeout})
         if not result.get("ok"):
+            desc = str(result.get("description") or "")
+            # A webhook set on the bot makes Zalo refuse getUpdates with
+            # 400 "You cannot use this API while a webhook is set..." —
+            # silently returning [] makes the bot look merely idle. Log the
+            # reason once per distinct message so it is visible in the logs.
+            if desc and desc != getattr(self, "_last_get_updates_error", None):
+                self._last_get_updates_error = desc
+                if "webhook" in desc.lower():
+                    logger.error(
+                        "Zalo: getUpdates refused — a webhook is set on this bot: %s "
+                        "(call deleteWebhook or configure webhook_url on the adapter)",
+                        desc,
+                    )
+                else:
+                    logger.warning("Zalo: getUpdates failed: %s", desc)
             return []
+        if getattr(self, "_last_get_updates_error", None) is not None:
+            logger.info("Zalo: getUpdates resumed after earlier error")
+            self._last_get_updates_error = None
         raw = result.get("result")
         if isinstance(raw, list):
             return raw
