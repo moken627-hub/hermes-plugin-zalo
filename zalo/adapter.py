@@ -296,6 +296,32 @@ class _ZaloClient:
             raise RuntimeError(f"{type(e).__name__}: {msg}") from None
         return resp.json()
 
+
+    async def send_file(self, chat_id: str, file_path: str, file_name: str = "", caption: str = "") -> dict:
+        """Upload a local file to Zalo /sendFile via multipart/form-data (max 50 MB)."""
+        await self._ensure_client()
+        url = f"{self._base}/sendFile"
+        path = Path(file_path)
+        name = (file_name or path.name)[:255]
+        data = {"chat_id": chat_id, "file_name": name}
+        if caption:
+            data["caption"] = caption[:2000]
+        try:
+            import mimetypes
+            ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            with open(path, "rb") as fh:
+                resp = await self._client.post(
+                    url, data=data,
+                    files={"file": (name, fh.read(), ctype)},
+                )
+            resp.raise_for_status()
+        except Exception as e:
+            msg = str(e)
+            if self.bot_token:
+                msg = msg.replace(self.bot_token, "***")
+            raise RuntimeError(f"{type(e).__name__}: {msg}") from None
+        return resp.json()
+
     async def get_me(self) -> dict:
         """Verify bot token and get bot info."""
         return await self._post("getMe")
@@ -1613,6 +1639,27 @@ class ZaloAdapter(BasePlatformAdapter):
             return SendResult(success=True, message_id=msg_id)
         return SendResult(success=False, error=str(last_result or "Send failed"))
 
+    async def send_document(self, chat_id: str, file_path: str, caption: str = "",
+                            file_name: Optional[str] = None, reply_to: Optional[str] = None,
+                            metadata: Optional[Dict[str, Any]] = None, **kwargs) -> SendResult:
+        """Send a local document (PDF/DOCX/XLSX...) natively via Zalo sendFile (multipart upload)."""
+        if not self._client:
+            return SendResult(success=False, error="Not connected")
+        try:
+            p = Path(file_path)
+            if not p.is_file():
+                return SendResult(success=False, error=f"File not found: {file_path}")
+            prepared_caption = self._prepare_for_zalo(caption) if caption else ""
+            result = await self._client.send_file(
+                chat_id, str(p), file_name or p.name, prepared_caption,
+            )
+            if result.get("ok"):
+                msg_id = (result.get("result") or {}).get("message_id", "")
+                return SendResult(success=True, message_id=msg_id)
+            return SendResult(success=False, error=str(result))
+        except Exception as e:
+            return SendResult(success=False, error=str(e))
+
     async def send_typing(self, chat_id: str, metadata=None) -> None:
         """Send typing indicator via the Zalo API."""
         if not self._client:
@@ -1622,7 +1669,9 @@ class ZaloAdapter(BasePlatformAdapter):
         except Exception:
             pass
 
-    async def send_image(self, chat_id: str, image_url: str, caption: str = "") -> SendResult:
+    async def send_image(self, chat_id: str, image_url: str, caption: str = "",
+                         reply_to: Optional[str] = None,
+                         metadata: Optional[Dict[str, Any]] = None, **kwargs) -> SendResult:
         """Send an image message (caption rendered via parse_mode markdown)."""
         if not self._client:
             return SendResult(success=False, error="Not connected")
@@ -1640,6 +1689,15 @@ class ZaloAdapter(BasePlatformAdapter):
             return SendResult(success=False, error=str(result))
         except Exception as e:
             return SendResult(success=False, error=str(e))
+
+    async def send_image_file(self, chat_id: str, image_path: str, caption: Optional[str] = None,
+                              reply_to: Optional[str] = None,
+                              metadata: Optional[Dict[str, Any]] = None, **kwargs) -> SendResult:
+        """Send a local image file. Zalo sendPhoto takes a URL, so upload the image via sendFile."""
+        return await self.send_document(
+            chat_id, image_path, caption or "", file_name=Path(image_path).name,
+            reply_to=reply_to, metadata=metadata,
+        )
 
     async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
         """Get chat info."""
